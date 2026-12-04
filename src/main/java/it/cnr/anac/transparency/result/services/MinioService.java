@@ -68,7 +68,9 @@ public class MinioService {
       log.info("Eliminato sorgente html da storage esterno bucket = {}, id = {}", 
           storageData.getObjectBucket(), storageData.getObjectId());
       return true;
-    } catch (MinioException | IllegalArgumentException e) {
+    } catch (MinioException | RuntimeException e) {
+      // La rimozione dal Minio è best-effort: anche gli errori di rete, che l'SDK minio 9
+      // propaga come IllegalStateException, non devono interrompere la cancellazione.
       log.error("Unabled to remove source bucket = {}, id = {}", 
           storageData.getObjectBucket(), storageData.getObjectId(), e);
       return false;
@@ -84,7 +86,9 @@ public class MinioService {
       log.info("Eliminata screenshot da storage esterno bucket = {}, id = {}", 
           storageData.getScreenshotBucket(), storageData.getScreenshotId());
       return true;
-    } catch (MinioException | IllegalArgumentException e) {
+    } catch (MinioException | RuntimeException e) {
+      // La rimozione dal Minio è best-effort: anche gli errori di rete, che l'SDK minio 9
+      // propaga come IllegalStateException, non devono interrompere la cancellazione.
       log.error("Unabled to remove source bucket = {}, id = {}", 
           storageData.getScreenshotBucket(), storageData.getScreenshotId(), e);
       return false;
