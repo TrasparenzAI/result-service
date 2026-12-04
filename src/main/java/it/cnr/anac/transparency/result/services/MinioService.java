@@ -5,9 +5,6 @@
  */
 package it.cnr.anac.transparency.result.services;
 
-import java.io.IOException;
-import java.security.InvalidKeyException;
-import java.security.NoSuchAlgorithmException;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -18,12 +15,7 @@ import com.google.common.base.Strings;
 
 import io.minio.MinioClient;
 import io.minio.RemoveObjectArgs;
-import io.minio.errors.ErrorResponseException;
-import io.minio.errors.InsufficientDataException;
-import io.minio.errors.InternalException;
-import io.minio.errors.InvalidResponseException;
-import io.minio.errors.ServerException;
-import io.minio.errors.XmlParserException;
+import io.minio.errors.MinioException;
 import it.cnr.anac.transparency.result.models.StorageData;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -76,9 +68,7 @@ public class MinioService {
       log.info("Eliminato sorgente html da storage esterno bucket = {}, id = {}", 
           storageData.getObjectBucket(), storageData.getObjectId());
       return true;
-    } catch (InvalidKeyException | ErrorResponseException | InsufficientDataException | InternalException
-        | InvalidResponseException | NoSuchAlgorithmException | ServerException | XmlParserException
-        | IllegalArgumentException | IOException e) {
+    } catch (MinioException | IllegalArgumentException e) {
       log.error("Unabled to remove source bucket = {}, id = {}", 
           storageData.getObjectBucket(), storageData.getObjectId(), e);
       return false;
@@ -94,9 +84,7 @@ public class MinioService {
       log.info("Eliminata screenshot da storage esterno bucket = {}, id = {}", 
           storageData.getScreenshotBucket(), storageData.getScreenshotId());
       return true;
-    } catch (InvalidKeyException | ErrorResponseException | InsufficientDataException | InternalException
-        | InvalidResponseException | NoSuchAlgorithmException | ServerException | XmlParserException
-        | IllegalArgumentException | IOException e) {
+    } catch (MinioException | IllegalArgumentException e) {
       log.error("Unabled to remove source bucket = {}, id = {}", 
           storageData.getScreenshotBucket(), storageData.getScreenshotId(), e);
       return false;
