@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import io.minio.Http;
 import io.minio.MinioClient;
 
 @Configuration
@@ -34,11 +35,23 @@ public class MinioConfiguration {
   @Value("${minio.access.secret}")
   private String accessSecret;
 
+  /**
+   * Numero massimo di tentativi per ogni richiesta al Minio che riceve una risposta
+   * con stato "ritentabile" (es. 503). L'SDK minio 9 di default effettua 5 tentativi:
+   * il valore predefinito 1 mantiene il comportamento della versione 8 (nessun retry),
+   * per non allungare la cancellazione sincrona dei risultati e non aggiungere carico
+   * su un Minio già in difficoltà.
+   */
+  @Value("${minio.retry.max-attempts:1}")
+  private int retryMaxAttempts;
+
   @Bean
   public MinioClient minioClient() {
-      return MinioClient.builder()
+      MinioClient minioClient = MinioClient.builder()
               .endpoint(url)
               .credentials(accessKey, accessSecret)
               .build();
+      minioClient.setRetry(Http.RETRIABLE_STATUS_CODES, null, Math.max(1, retryMaxAttempts));
+      return minioClient;
   }
 }
