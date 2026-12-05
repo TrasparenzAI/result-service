@@ -28,6 +28,9 @@ services:
     - minio.url=${MINIO_URL}
     - minio.access.key=${MINIO_ACCESS_KEY}
     - minio.access.secret=${MINIO_ACCESS_SECRET}
+    # Inoltrate solo se impostate (shell o .env), altrimenti valgono config server o default.
+    - MINIO_RETRY_MAX_ATTEMPTS
+    - MINIO_RETRY_DELAY_MS
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
