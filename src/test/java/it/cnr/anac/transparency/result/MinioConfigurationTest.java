@@ -18,6 +18,8 @@ package it.cnr.anac.transparency.result;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -33,6 +35,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import com.sun.net.httpserver.HttpServer;
 
+import io.minio.Http;
 import io.minio.MinioClient;
 import io.minio.RemoveObjectArgs;
 import io.minio.errors.ErrorResponseException;
@@ -48,12 +51,15 @@ class MinioConfigurationTest {
       + "<Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message>"
       + "<RequestId>1</RequestId><HostId>1</HostId></Error>").getBytes(StandardCharsets.UTF_8);
 
+  private static final String LOOPBACK = "127.0.0.1";
+
   private HttpServer server;
   private final AtomicInteger requests = new AtomicInteger();
 
   @BeforeEach
   void startServer() throws IOException {
-    server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+    // Indirizzo IPv4 esplicito: l'URL del Minio è costruito senza parentesi per IPv6.
+    server = HttpServer.create(new InetSocketAddress(InetAddress.getByName(LOOPBACK), 0), 0);
     server.createContext("/", exchange -> {
       requests.incrementAndGet();
       exchange.getResponseHeaders().add("Content-Type", "application/xml");
@@ -70,13 +76,19 @@ class MinioConfigurationTest {
     server.stop(0);
   }
 
-  private MinioClient minioClient(int retryMaxAttempts) {
+  private MinioConfiguration configuration(int retryMaxAttempts, long retryDelayMs) {
     MinioConfiguration configuration = new MinioConfiguration();
+    ReflectionTestUtils.setField(configuration, "retryMaxAttempts", retryMaxAttempts);
+    ReflectionTestUtils.setField(configuration, "retryDelayMs", retryDelayMs);
+    return configuration;
+  }
+
+  private MinioClient minioClient(int retryMaxAttempts) {
+    MinioConfiguration configuration = configuration(retryMaxAttempts, 0);
     ReflectionTestUtils.setField(configuration, "url",
-        "http://" + server.getAddress().getHostString() + ":" + server.getAddress().getPort());
+        "http://" + LOOPBACK + ":" + server.getAddress().getPort());
     ReflectionTestUtils.setField(configuration, "accessKey", "access");
     ReflectionTestUtils.setField(configuration, "accessSecret", "secret");
-    ReflectionTestUtils.setField(configuration, "retryMaxAttempts", retryMaxAttempts);
     return configuration.minioClient();
   }
 
@@ -96,5 +108,21 @@ class MinioConfigurationTest {
   void numeroDiTentativiConfigurabile() {
     removeObject(minioClient(3));
     assertEquals(3, requests.get());
+  }
+
+  @Test
+  void backoffTraITentativi() {
+    // L'SDK interpreta un ritardo null come 0 ms (tentativi immediati): il ritardo
+    // configurato deve essere passato esplicitamente.
+    MinioClient client = mock(MinioClient.class);
+    configuration(3, 250).configureRetry(client);
+    verify(client).setRetry(Http.RETRIABLE_STATUS_CODES, 250L, 3);
+  }
+
+  @Test
+  void valoriNonValidiNormalizzati() {
+    MinioClient client = mock(MinioClient.class);
+    configuration(0, -1).configureRetry(client);
+    verify(client).setRetry(Http.RETRIABLE_STATUS_CODES, 0L, 1);
   }
 }

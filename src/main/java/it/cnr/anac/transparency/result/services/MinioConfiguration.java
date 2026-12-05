@@ -41,9 +41,19 @@ public class MinioConfiguration {
    * il valore predefinito 1 mantiene il comportamento della versione 8 (nessun retry),
    * per non allungare la cancellazione sincrona dei risultati e non aggiungere carico
    * su un Minio già in difficoltà.
+   * Il limite riguarda i tentativi dell'SDK: OkHttp, indipendentemente, ripete una volta
+   * una richiesta che riceve 503 con header "Retry-After: 0".
    */
   @Value("${minio.retry.max-attempts:1}")
   private int retryMaxAttempts;
+
+  /**
+   * Ritardo base (ms) del backoff esponenziale con jitter tra i tentativi: il tentativo
+   * i-esimo attende un tempo casuale in [0, delay * 2^i). Usato solo con più di un tentativo;
+   * con 0 i tentativi sono immediati.
+   */
+  @Value("${minio.retry.delay-ms:100}")
+  private long retryDelayMs;
 
   @Bean
   public MinioClient minioClient() {
@@ -51,7 +61,15 @@ public class MinioConfiguration {
               .endpoint(url)
               .credentials(accessKey, accessSecret)
               .build();
-      minioClient.setRetry(Http.RETRIABLE_STATUS_CODES, null, Math.max(1, retryMaxAttempts));
+      configureRetry(minioClient);
       return minioClient;
+  }
+
+  /**
+   * Applica al client la politica di retry configurata (tentativi e backoff).
+   */
+  public void configureRetry(MinioClient minioClient) {
+    minioClient.setRetry(Http.RETRIABLE_STATUS_CODES, Math.max(0, retryDelayMs),
+        Math.max(1, retryMaxAttempts));
   }
 }
