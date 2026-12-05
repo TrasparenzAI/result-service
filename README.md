@@ -62,6 +62,9 @@ curl -fsSL https://raw.githubusercontent.com/trasparenzai/result-service/main/fi
 
 Configurare nel file `.env` l'url e le credenziali per l'accesso al Minio, tramite le variabili d'ambiente
 `MINIO_URL`, `MINIO_ACCESS_KEY`, `MINIO_ACCESS_PASSWORD`.
+Opzionalmente `MINIO_RETRY_MAX_ATTEMPTS` (tentativi per richiesta in caso di risposte ritentabili
+come 503, default 1 cioè nessun retry) e `MINIO_RETRY_DELAY_MS` (ritardo base del backoff tra i
+tentativi, default 100).
 
 Collegarsi a http://localhost:8080/swagger-ui/index.html per visualizzare la documentazione degli endpoint REST presenti nel servizio. 
 

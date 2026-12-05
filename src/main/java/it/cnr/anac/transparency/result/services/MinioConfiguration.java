@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import io.minio.Http;
 import io.minio.MinioClient;
 
 @Configuration
@@ -34,11 +35,41 @@ public class MinioConfiguration {
   @Value("${minio.access.secret}")
   private String accessSecret;
 
+  /**
+   * Numero massimo di tentativi per ogni richiesta al Minio che riceve una risposta
+   * con stato "ritentabile" (es. 503). L'SDK minio 9 di default effettua 5 tentativi:
+   * il valore predefinito 1 mantiene il comportamento della versione 8 (nessun retry),
+   * per non allungare la cancellazione sincrona dei risultati e non aggiungere carico
+   * su un Minio già in difficoltà.
+   * Il limite riguarda i tentativi dell'SDK: OkHttp, indipendentemente, ripete una volta
+   * una richiesta che riceve 503 con header "Retry-After: 0".
+   */
+  @Value("${minio.retry.max-attempts:1}")
+  private int retryMaxAttempts;
+
+  /**
+   * Ritardo base (ms) del backoff esponenziale con jitter tra i tentativi: il tentativo
+   * i-esimo attende un tempo casuale in [0, delay * 2^i). Usato solo con più di un tentativo;
+   * con 0 i tentativi sono immediati.
+   */
+  @Value("${minio.retry.delay-ms:100}")
+  private long retryDelayMs;
+
   @Bean
   public MinioClient minioClient() {
-      return MinioClient.builder()
+      MinioClient minioClient = MinioClient.builder()
               .endpoint(url)
               .credentials(accessKey, accessSecret)
               .build();
+      configureRetry(minioClient);
+      return minioClient;
+  }
+
+  /**
+   * Applica al client la politica di retry configurata (tentativi e backoff).
+   */
+  public void configureRetry(MinioClient minioClient) {
+    minioClient.setRetry(Http.RETRIABLE_STATUS_CODES, Math.max(0, retryDelayMs),
+        Math.max(1, retryMaxAttempts));
   }
 }
