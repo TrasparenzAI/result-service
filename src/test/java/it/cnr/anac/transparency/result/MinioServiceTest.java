@@ -39,6 +39,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.scheduling.annotation.EnableAsync;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import com.sun.net.httpserver.HttpServer;
 
@@ -95,53 +100,120 @@ class MinioServiceTest {
     assertEquals(3, deleted);
   }
 
+  /**
+   * Minio che accetta la connessione ma non risponde finché non viene fermato: senza
+   * un'attesa interrompibile ogni richiesta resterebbe bloccata fino al timeout di I/O
+   * dell'SDK (5 minuti).
+   */
+  private static final class MinioBloccato implements AutoCloseable {
+    // Indirizzo IPv4 esplicito: l'URL del Minio è costruito senza parentesi per IPv6.
+    private static final String LOOPBACK = "127.0.0.1";
+    final CountDownLatch richiestaRicevuta = new CountDownLatch(1);
+    final AtomicInteger richieste = new AtomicInteger();
+    private final CountDownLatch sblocca = new CountDownLatch(1);
+    private final ExecutorService pool = Executors.newCachedThreadPool();
+    private final HttpServer server;
+
+    MinioBloccato() throws IOException {
+      server = HttpServer.create(new InetSocketAddress(InetAddress.getByName(LOOPBACK), 0), 0);
+      server.setExecutor(pool);
+      server.createContext("/", exchange -> {
+        richieste.incrementAndGet();
+        richiestaRicevuta.countDown();
+        try {
+          sblocca.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        exchange.sendResponseHeaders(204, -1);
+        exchange.close();
+      });
+      server.start();
+    }
+
+    MinioAsyncClient client() {
+      return MinioAsyncClient.builder()
+          .endpoint("http://" + LOOPBACK + ":" + server.getAddress().getPort())
+          .credentials("access", "secret")
+          .region("us-east-1")
+          .build();
+    }
+
+    @Override
+    public void close() {
+      sblocca.countDown();
+      server.stop(0);
+      pool.shutdownNow();
+    }
+  }
+
+  private static List<StorageData> treElementi() {
+    return List.of(
+        storageData("source-1", "screenshot-1"),
+        storageData("source-2", "screenshot-2"),
+        storageData("source-3", "screenshot-3"));
+  }
+
   @Test
   void interruzioneDuranteLaRimozioneMassivaConMinioBloccato() throws Exception {
-    // Minio che accetta la connessione ma non risponde: senza un'attesa interrompibile
-    // ogni richiesta resterebbe bloccata fino al timeout di I/O dell'SDK (5 minuti).
-    CountDownLatch richiestaRicevuta = new CountDownLatch(1);
-    CountDownLatch sblocca = new CountDownLatch(1);
-    AtomicInteger richieste = new AtomicInteger();
-    HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-    server.setExecutor(Executors.newCachedThreadPool());
-    server.createContext("/", exchange -> {
-      richieste.incrementAndGet();
-      richiestaRicevuta.countDown();
-      try {
-        sblocca.await(30, TimeUnit.SECONDS);
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-      }
-      exchange.sendResponseHeaders(204, -1);
-      exchange.close();
-    });
-    server.start();
     ExecutorService worker = Executors.newSingleThreadExecutor();
-    try (MinioAsyncClient minioClient = MinioAsyncClient.builder()
-        .endpoint("http://" + InetAddress.getLoopbackAddress().getHostAddress() + ":" + server.getAddress().getPort())
-        .credentials("access", "secret")
-        .region("us-east-1")
-        .build()) {
+    try (MinioBloccato minio = new MinioBloccato(); MinioAsyncClient minioClient = minio.client()) {
       MinioService service = new MinioService(minioClient);
-      Future<Integer> cancellazione = worker.submit(() -> service.removeObjects(List.of(
-          storageData("source-1", "screenshot-1"),
-          storageData("source-2", "screenshot-2"),
-          storageData("source-3", "screenshot-3"))).get());
+      Future<Integer> cancellazione = worker.submit(() -> service.removeObjects(treElementi()).get());
 
-      assertTrue(richiestaRicevuta.await(10, TimeUnit.SECONDS), "il Minio non ha ricevuto richieste");
+      assertTrue(minio.richiestaRicevuta.await(10, TimeUnit.SECONDS), "il Minio non ha ricevuto richieste");
       long inizio = System.nanoTime();
-      // Come allo spegnimento del servizio: l'executor interrompe i task in corso.
       worker.shutdownNow();
 
       assertEquals(0, cancellazione.get(5, TimeUnit.SECONDS));
       assertTrue(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - inizio) < 5);
       assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
       // dopo l'interruzione non partono altre rimozioni
-      assertEquals(1, richieste.get());
+      assertEquals(1, minio.richieste.get());
     } finally {
-      sblocca.countDown();
-      server.stop(0);
       worker.shutdownNow();
+    }
+  }
+
+  @Configuration
+  @EnableAsync
+  static class ContestoAsync {
+    static MinioAsyncClient minioClient;
+
+    @Bean
+    ThreadPoolTaskExecutor taskExecutor() {
+      ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+      executor.setThreadNamePrefix("task-");
+      return executor;
+    }
+
+    @Bean
+    MinioService minioService() {
+      return new MinioService(minioClient);
+    }
+  }
+
+  @Test
+  void chiusuraDelContestoInterrompeLaRimozioneAsincrona() throws Exception {
+    // Come allo spegnimento del servizio: l'executor dei metodi @Async attenderebbe la
+    // fine dei task in corso, quindi deve essere il servizio a interromperli.
+    try (MinioBloccato minio = new MinioBloccato(); MinioAsyncClient minioClient = minio.client()) {
+      ContestoAsync.minioClient = minioClient;
+      AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext(ContestoAsync.class);
+      CompletableFuture<Integer> cancellazione;
+      try {
+        cancellazione = context.getBean(MinioService.class).removeObjects(treElementi());
+        assertTrue(minio.richiestaRicevuta.await(10, TimeUnit.SECONDS), "il Minio non ha ricevuto richieste");
+      } finally {
+        long inizio = System.nanoTime();
+        context.close();
+        assertTrue(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - inizio) < 5,
+            "la chiusura del contesto ha atteso la cancellazione bloccata");
+      }
+      assertEquals(0, cancellazione.get(5, TimeUnit.SECONDS));
+      assertEquals(1, minio.richieste.get());
+    } finally {
+      ContestoAsync.minioClient = null;
     }
   }
 

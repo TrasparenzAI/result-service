@@ -6,9 +6,15 @@
 package it.cnr.anac.transparency.result.services;
 
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.ApplicationContextAware;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
@@ -30,14 +36,47 @@ import lombok.extern.slf4j.Slf4j;
  * massiva verso un Minio bloccato restava in attesa fino al timeout di I/O di ogni
  * richiesta.</p>
  *
+ * <p>L'interruzione non può essere lasciata all'executor dei metodi {@code @Async}: allo
+ * spegnimento Spring attende che i task in corso finiscano e li interrompe solo dopo il
+ * timeout della fase di arresto (30 secondi), quando con Docker il processo è già stato
+ * terminato (SIGKILL dopo 10 secondi). Per questo alla chiusura del contesto il servizio
+ * interrompe subito le cancellazioni in corso.</p>
+ *
  * @author Cristian Lucchesi
  */
 @Slf4j
 @RequiredArgsConstructor
 @Service
-public class MinioService {
+public class MinioService implements ApplicationContextAware {
 
   private final MinioAsyncClient minioClient;
+
+  /** Thread che stanno eseguendo una cancellazione massiva. */
+  private final Set<Thread> activeRemovals = ConcurrentHashMap.newKeySet();
+
+  private volatile boolean stopping = false;
+
+  private ApplicationContext applicationContext;
+
+  @Override
+  public void setApplicationContext(ApplicationContext applicationContext) {
+    this.applicationContext = applicationContext;
+  }
+
+  /**
+   * Alla chiusura del contesto applicativo interrompe le cancellazioni in corso e impedisce
+   * l'avvio di nuove. L'evento è pubblicato prima dell'arresto dell'executor dei metodi
+   * {@code @Async}, che così trova i task già terminati e non attende.
+   */
+  @EventListener
+  public void onContextClosed(ContextClosedEvent event) {
+    // Gli eventi di eventuali contesti figli arrivano anche qui: conta solo il proprio.
+    if (applicationContext != null && event.getApplicationContext() != applicationContext) {
+      return;
+    }
+    stopping = true;
+    activeRemovals.forEach(Thread::interrupt);
+  }
 
   /**
    * Rimuove sorgenti e screenshot degli elementi indicati. La rimozione è best-effort: gli
@@ -52,14 +91,20 @@ public class MinioService {
     log.info("Objects to remove = {}", storageDataList.size());
     int deleted = 0;
     int processed = 0;
-    for (StorageData storageData : storageDataList) {
-      if (Thread.currentThread().isInterrupted()) {
-        log.warn("Cancellazione dal Minio interrotta: elaborati {} elementi su {}, rimossi {} oggetti",
-            processed, storageDataList.size(), deleted);
-        break;
+    Thread current = Thread.currentThread();
+    activeRemovals.add(current);
+    try {
+      for (StorageData storageData : storageDataList) {
+        if (stopping || current.isInterrupted()) {
+          log.warn("Cancellazione dal Minio interrotta: elaborati {} elementi su {}, rimossi {} oggetti",
+              processed, storageDataList.size(), deleted);
+          break;
+        }
+        deleted += deleteStorageData(storageData);
+        processed++;
       }
-      deleted += deleteStorageData(storageData);
-      processed++;
+    } finally {
+      activeRemovals.remove(current);
     }
     return CompletableFuture.completedFuture(deleted);
   }
