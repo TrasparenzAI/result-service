@@ -17,6 +17,7 @@
 package it.cnr.anac.transparency.result;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -26,6 +27,7 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
@@ -36,7 +38,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import com.sun.net.httpserver.HttpServer;
 
 import io.minio.Http;
-import io.minio.MinioClient;
+import io.minio.MinioAsyncClient;
 import io.minio.RemoveObjectArgs;
 import io.minio.errors.ErrorResponseException;
 import it.cnr.anac.transparency.result.services.MinioConfiguration;
@@ -83,7 +85,7 @@ class MinioConfigurationTest {
     return configuration;
   }
 
-  private MinioClient minioClient(int retryMaxAttempts) {
+  private MinioAsyncClient minioClient(int retryMaxAttempts) {
     MinioConfiguration configuration = configuration(retryMaxAttempts, 0);
     ReflectionTestUtils.setField(configuration, "url",
         "http://" + LOOPBACK + ":" + server.getAddress().getPort());
@@ -92,10 +94,11 @@ class MinioConfigurationTest {
     return configuration.minioClient();
   }
 
-  private void removeObject(MinioClient client) {
+  private void removeObject(MinioAsyncClient client) {
     // La region esplicita evita la richiesta di GetBucketLocation, che verrebbe contata.
-    assertThrows(ErrorResponseException.class, () -> client.removeObject(
-        RemoveObjectArgs.builder().bucket("bucket-test").region("us-east-1").object("obj").build()));
+    ExecutionException e = assertThrows(ExecutionException.class, () -> client.removeObject(
+        RemoveObjectArgs.builder().bucket("bucket-test").region("us-east-1").object("obj").build()).get());
+    assertInstanceOf(ErrorResponseException.class, e.getCause());
   }
 
   @Test
@@ -114,14 +117,14 @@ class MinioConfigurationTest {
   void backoffTraITentativi() {
     // L'SDK interpreta un ritardo null come 0 ms (tentativi immediati): il ritardo
     // configurato deve essere passato esplicitamente.
-    MinioClient client = mock(MinioClient.class);
+    MinioAsyncClient client = mock(MinioAsyncClient.class);
     configuration(3, 250).configureRetry(client);
     verify(client).setRetry(Http.RETRIABLE_STATUS_CODES, 250L, 3);
   }
 
   @Test
   void valoriNonValidiNormalizzati() {
-    MinioClient client = mock(MinioClient.class);
+    MinioAsyncClient client = mock(MinioAsyncClient.class);
     configuration(0, -1).configureRetry(client);
     verify(client).setRetry(Http.RETRIABLE_STATUS_CODES, 0L, 1);
   }

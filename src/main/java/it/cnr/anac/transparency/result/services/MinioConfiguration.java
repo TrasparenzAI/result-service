@@ -21,7 +21,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import io.minio.Http;
-import io.minio.MinioClient;
+import io.minio.BaseS3Client;
+import io.minio.MinioAsyncClient;
 
 @Configuration
 public class MinioConfiguration {
@@ -55,9 +56,13 @@ public class MinioConfiguration {
   @Value("${minio.retry.delay-ms:100}")
   private long retryDelayMs;
 
+  /**
+   * Client asincrono del Minio: permette di attendere le risposte in modo interrompibile
+   * (vedi {@link MinioService}). Spring lo chiude allo spegnimento del contesto.
+   */
   @Bean
-  public MinioClient minioClient() {
-      MinioClient minioClient = MinioClient.builder()
+  public MinioAsyncClient minioClient() {
+      MinioAsyncClient minioClient = MinioAsyncClient.builder()
               .endpoint(url)
               .credentials(accessKey, accessSecret)
               .build();
@@ -68,7 +73,7 @@ public class MinioConfiguration {
   /**
    * Applica al client la politica di retry configurata (tentativi e backoff).
    */
-  public void configureRetry(MinioClient minioClient) {
+  public void configureRetry(BaseS3Client minioClient) {
     minioClient.setRetry(Http.RETRIABLE_STATUS_CODES, Math.max(0, retryDelayMs),
         Math.max(1, retryMaxAttempts));
   }
